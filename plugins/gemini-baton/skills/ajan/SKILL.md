@@ -20,7 +20,7 @@ Ana bağlamı korumak için `gemini-baton:ajan-yonetici` (veya `/gemini-baton:de
 2. **Başlat** (arka plan): `baton baslat ETIKET -g GOREV_X.md --yaz DIZIN1 --yaz DIZIN2 [--oku DIZIN] [--model ...]`
    - `ETIKET`: `[A-Za-z0-9._-]`, 1–64 karakter; çalışıyorsa çıkış 3.
    - Çıkış 2 (izin eksik): eksik kuralı bildirip dur; `--izin-ekle` veya `--gecici-izin` asla otomatik kullanılmaz (yalnız kullanıcı açıkça onaylarsa dar dizinle; kalıcı `settings.json` değiştirmemek için `--gecici-izin` / `--session-perms` tercih edilebilir).
-   - `--komut "python3 -m pytest"`: yalnız gerekirse dar önekle; yoksa terminal kapalı (göreve "komut çalıştırma" yaz).
+   - `--komut "python3 -m pytest"`: yalnız gerekirse dar önekle (Windows'ta `python3` yerine `python`; doğrulama komutları `cmd.exe`'de çalışır, çift tırnak kullan); yoksa terminal kapalı (göreve "komut çalıştırma" yaz).
 3. **Bekle**: Bash `run_in_background: true` ile `baton bekle ETIKET [ETIKET...]` (ön planda uzun bekleme yok). Durum: `baton durum`.
 4. **Denetle**: `baton rapor ETIKET` → diff oku → test/derlemeyi KENDİN çalıştır (rapor kanıt değil).
 5. **Düzelt / kurtar**: `baton devam ETIKET -m "<özet>. Testleri gevşetme; kök nedeni düzelt."` + `baton bekle ETIKET` (arka planda), veya `baton dogrula ETIKET --test "<komut>" --tur 2` (`--tur N`: en fazla N düzeltme, N+1 test; varsayılan 3). Süreci kesilen (`kayip`) ancak `conversation_id` taşıyan görevler de `devam`/`dogrula` ile kaldığı yerden sürdürülebilir.
