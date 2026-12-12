@@ -1,5 +1,7 @@
 # gemini-baton-for-claude-code
 
+> **Windows fork.** This is a fork of [HSGunes/gemini-baton-for-claude-code](https://github.com/HSGunes/gemini-baton-for-claude-code) that also runs on native Windows 10/11 (no WSL). See [Windows](#windows). Linux/macOS behaviour is unchanged.
+
 [![Tests](https://github.com/HSGunes/gemini-baton-for-claude-code/actions/workflows/tests.yml/badge.svg)](https://github.com/HSGunes/gemini-baton-for-claude-code/actions/workflows/tests.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
@@ -50,7 +52,7 @@ Individual measurements from development sessions on this repository:
 - Claude Code (for the plugin)
 - Google Antigravity CLI `agy` on `PATH`, signed in
 - Python 3.10+
-- Linux or macOS (CI runs the test suite on both, Python 3.10–3.13). Windows is not supported.
+- Linux or macOS (CI runs the test suite on both, Python 3.10–3.13), or native Windows 10/11 with this fork (see [Windows](#windows)).
 
 ## Quick start
 
@@ -78,6 +80,34 @@ Without this rule the subagent stops with `İZİN GEREKLİ` (permission needed) 
 ```
 
 Claude hands the task to the `gemini-baton:ajan-yonetici` subagent. The subagent writes a task file, starts Gemini, waits, runs the test command itself and returns one of `BAŞARILI` (passed), `BAŞARISIZ` (failed) or `İZİN GEREKLİ` (permission needed), together with the changed files and the test output.
+
+## Windows
+
+Native Windows 10/11 is supported by this fork (tested with Python 3.12 and agy 1.1.x).
+
+```powershell
+claude plugin marketplace add OmerYurekli05/gemini-baton-windows
+claude plugin install gemini-baton@gemini-baton
+python -m pip install git+https://github.com/OmerYurekli05/gemini-baton-windows   # puts baton.exe on PATH (Python\Scripts)
+baton modeller                      # should list your Gemini models
+```
+
+- `agy` does not need to be on `PATH`: if it is missing, baton falls back to `%USERPROFILE%\.gemini\bin\agy.exe` (the agy installer's default). `AJAN_AGY` still overrides it.
+- Grant write access per project as usual: `baton izin kontrol --yaz "C:\path\to\project" --izin-ekle`.
+- `dogrula --test` commands run under `cmd.exe`, so quote with double quotes (`python -c "..."`).
+- Run the test suite in UTF-8 mode: `python -X utf8 -m pytest`.
+
+What the fork changes (all behind `os.name == "nt"`):
+
+| Problem on Windows | Fix |
+|---|---|
+| `os.kill(pid, 0)` calls `TerminateProcess`, so a status check killed the running task; `os.WNOHANG` and `/proc` don't exist | Liveness via `OpenProcess` + `GetExitCodeProcess` (ctypes) |
+| `os.killpg` / `getpgid` / `SIGKILL` don't exist, so `iptal` did nothing | `taskkill /T /F` on the agy process tree |
+| `start_new_session` is ignored | `CREATE_NEW_PROCESS_GROUP \| CREATE_NO_WINDOW`, plus `CREATE_BREAKAWAY_FROM_JOB` when allowed, so the watcher survives after `baslat` returns |
+| `CreateProcess` doesn't resolve `.cmd` via `PATHEXT`; `.py` shebangs don't run | Resolve with `shutil.which`; run `.py` with the current Python |
+| Console code page (cp1252/cp1254) crashed on Turkish text; agy output decoded with the wrong codec | UTF-8 `stdout`/`stderr`; agy pipes read as UTF-8 |
+| `os.replace` fails with `PermissionError` while another process reads `meta.json`, so tasks randomly showed as `kayip` | Short retry loop for replace and read |
+| Absolute paths like `C:\...` weren't recognised in agy tool events | Drive-letter paths accepted |
 
 ## Usage
 

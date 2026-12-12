@@ -28,6 +28,11 @@ from ajan import (
     resolve_model,
 )
 
+IS_WINDOWS = os.name == "nt"
+POSIX_ONLY = pytest.mark.skipif(
+    IS_WINDOWS, reason="POSIX sinyal/süreç grubu semantiği; Windows karşılığı ayrı testte"
+)
+
 AJAN_PY = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "ajan.py"))
 
 
@@ -561,7 +566,7 @@ def test_eksik_izin_cikis_2_ve_onerilen_kural(test_env: dict[str, Any]) -> None:
         env=env,
     )
     assert res.returncode == 2
-    assert f"write_file({yaz_yol})" in res.stderr
+    assert f"write_file({os.path.abspath(yaz_yol)})" in res.stderr
     assert f"command({komut})" in res.stderr
 
 
@@ -599,7 +604,7 @@ def test_izin_ekle_yedekleyip_ekler(test_env: dict[str, Any]) -> None:
     # settings.json dosyasının güncellendiğini doğrula
     data = json.loads(settings_path.read_text(encoding="utf-8"))
     allow_rules = data["permissions"]["allow"]
-    assert f"write_file({yaz_yol})" in allow_rules
+    assert f"write_file({os.path.abspath(yaz_yol)})" in allow_rules
     assert f"command({komut})" in allow_rules
 
 
@@ -857,7 +862,7 @@ def test_dogrula_ilk_denemede_gecen(test_env: dict[str, Any]) -> None:
             "dogrula",
             "dogrula_gecen",
             "--test",
-            f"{sys.executable} -c 'exit(0)'",
+            f'{sys.executable} -c "exit(0)"',
         ],
         env=env,
     )
@@ -969,7 +974,7 @@ def test_dogrula_calisan_gorevde_ret(test_env: dict[str, Any]) -> None:
             "dogrula",
             "dogrula_uyuyan",
             "--test",
-            f"{sys.executable} -c 'exit(0)'",
+            f'{sys.executable} -c "exit(0)"',
         ],
         env=env,
     )
@@ -1108,7 +1113,7 @@ def test_ajan_dil_ingilizce_hata_ve_rapor(test_env: dict[str, Any]) -> None:
     )
     assert res_err.returncode == 2
     assert "Error: Missing permissions in settings.json:" in res_err.stderr
-    assert "write_file(/unauthorized/test/dir)" in res_err.stderr
+    assert f"write_file({os.path.abspath('/unauthorized/test/dir')})" in res_err.stderr
     assert "Use '--izin-ekle' flag to automatically add permissions." in res_err.stderr
 
     # 2. Görev dosyası bulunamadı hata mesajı (ajan tarafından üretilen hata ve çıkış kodu 1)
@@ -1280,6 +1285,7 @@ def test_iptal_calismayan_gorevde_sinyal_gondermez_ve_durumu_korur(
         masum_proc.wait(timeout=5)
 
 
+@POSIX_ONLY
 def test_iptal_once_meta_iptal_yazar_sonra_sinyal_gonderir(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:
@@ -1368,7 +1374,11 @@ def test_etiket_dogrulama_tum_komutlar_ve_symlink(test_env: dict[str, Any], tmp_
     # Symlink ile state_root dışına kaçış denemesi
     outside_dir = tmp_path / "outside"
     outside_dir.mkdir(parents=True, exist_ok=True)
-    (state_dir / "kacis_link").symlink_to(outside_dir)
+    try:
+        (state_dir / "kacis_link").symlink_to(outside_dir, target_is_directory=True)
+    except OSError:
+        # Windows'ta symlink için Geliştirici Modu / yönetici yetkisi gerekir.
+        return
     res_sym = run_ajan(["baslat", "kacis_link", "-m", "deneme"], env=env)
     assert res_sym.returncode == 1
     assert res_sym.stderr.strip()
@@ -1633,6 +1643,7 @@ def test_temizle_yalniz_okunabilen_meta_icerenleri_siler(
         live_proc.wait(timeout=5)
 
 
+@POSIX_ONLY
 def test_is_pid_alive_zombi_ve_cocuk_toplama(tmp_path: Any) -> None:
     """
     is_pid_alive hem çocuk zombiyi waitpid ile toplayıp False dönmeli,
@@ -1722,7 +1733,7 @@ def test_dogrula_sifir_tur_ve_calistir_devam_hatasi(test_env: dict[str, Any]) ->
     res_b1 = run_ajan(["baslat", "dogrula_0", "-m", "iş", "--bekle"], env=env)
     assert res_b1.returncode == 0
     res_d0 = run_ajan(
-        ["dogrula", "dogrula_0", "--test", f"{sys.executable} -c 'exit(1)'", "--tur", "0"],
+        ["dogrula", "dogrula_0", "--test", f'{sys.executable} -c "exit(1)"', "--tur", "0"],
         env=env,
     )
     assert res_d0.returncode == 1
@@ -1741,7 +1752,7 @@ def test_dogrula_sifir_tur_ve_calistir_devam_hatasi(test_env: dict[str, Any]) ->
             "dogrula",
             "dogrula_devam_err",
             "--test",
-            f"{sys.executable} -c 'exit(1)'",
+            f'{sys.executable} -c "exit(1)"',
             "--tur",
             "3",
         ],
@@ -2009,7 +2020,7 @@ def test_ingilizce_alt_komutlar_ve_bayrak_esdegerleri(
             "verify",
             "en_task_1",
             "--test",
-            f"{sys.executable} -c 'exit(0)'",
+            f'{sys.executable} -c "exit(0)"',
             "--rounds",
             "1",
             "--timeout",
@@ -2025,7 +2036,7 @@ def test_ingilizce_alt_komutlar_ve_bayrak_esdegerleri(
             "verify",
             "en_task_1",
             "--test",
-            f"{sys.executable} -c 'exit(1)'",
+            f'{sys.executable} -c "exit(1)"',
             "--rounds",
             "1",
         ],
@@ -4071,6 +4082,37 @@ def test_gecici_izin_oturum_ayarlari_ve_devam(
     assert corrupt_settings.read_text(encoding="utf-8") == "{bozuk"
 
 
+@pytest.mark.skipif(not IS_WINDOWS, reason="Windows'a özgü süreç yönetimi")
+def test_windows_pid_alive_sinyal_gondermez_ve_agac_sonlandirma() -> None:
+    """
+    Windows'ta is_pid_alive süreci öldürmemeli (os.kill(pid, 0) TerminateProcess
+    çağırır); terminate_process süreç ağacını (/T) kapatmalı.
+    """
+    child_code = (
+        "import subprocess, sys, time;"
+        "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']);"
+        "time.sleep(60)"
+    )
+    proc = ajan.popen_detached(
+        [sys.executable, "-c", child_code],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        time.sleep(1.0)
+        for _ in range(5):
+            assert is_pid_alive(proc.pid), "is_pid_alive canlı süreci öldürmemeli"
+        ajan.terminate_process(proc.pid, force=True, tree=True)
+        proc.wait(timeout=10)
+        assert not is_pid_alive(proc.pid)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
 
 
-
+@pytest.mark.skipif(not IS_WINDOWS, reason="Windows'a özgü yol çıkarımı")
+def test_windows_mutlak_yol_cikarimi() -> None:
+    assert extract_file_path({"x": r"C:\proje\src\a.py"}) == r"C:\proje\src\a.py"
+    assert extract_file_path({"x": "D:/proje/b.py"}) == "D:/proje/b.py"
+    assert extract_file_path({"x": "goreli/yol.py"}) is None

@@ -20,6 +20,162 @@ import threading
 import time
 from typing import Any
 
+# ---------------------------------------------------------------------------
+# Platform uyumluluğu (Windows)
+# ---------------------------------------------------------------------------
+IS_WINDOWS = os.name == "nt"
+
+# Windows'ta GetExitCodeProcess'in "hâlâ çalışıyor" değeri
+_WIN_STILL_ACTIVE = 259
+
+
+def _win_creationflags(breakaway: bool = False) -> int:
+    """Windows'ta konsol penceresi açmadan, ayrı süreç grubunda başlatma bayrakları."""
+    flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(
+        subprocess, "CREATE_NO_WINDOW", 0
+    )
+    if breakaway:
+        flags |= getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0)
+    return flags
+
+
+def popen_detached(cmd: list[str], **kwargs: Any) -> subprocess.Popen[Any]:
+    """
+    Çocuk süreci ebeveynden bağımsız (ayrı oturum/süreç grubu) başlatır.
+    POSIX: start_new_session=True. Windows: CREATE_NEW_PROCESS_GROUP |
+    CREATE_NO_WINDOW; mümkünse çağıranın Job nesnesinden de kopar ki
+    `baslat` döndükten sonra bekçi yaşamaya devam etsin.
+    """
+    if not IS_WINDOWS:
+        return subprocess.Popen(cmd, start_new_session=True, **kwargs)
+    try:
+        return subprocess.Popen(
+            cmd, creationflags=_win_creationflags(breakaway=True), **kwargs
+        )
+    except OSError:
+        # Job nesnesi koparmaya izin vermiyorsa (ERROR_ACCESS_DENIED) bayraksız dene.
+        return subprocess.Popen(cmd, creationflags=_win_creationflags(), **kwargs)
+
+
+def _win_pid_alive(pid: int) -> bool:
+    """Windows'ta PID'nin çalışan bir sürece ait olup olmadığını sinyal göndermeden sınar."""
+    import ctypes
+    from ctypes import wintypes
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.OpenProcess.restype = wintypes.HANDLE
+    k32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    k32.GetExitCodeProcess.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
+    k32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    process_query_limited_information = 0x1000
+    handle = k32.OpenProcess(process_query_limited_information, False, pid)
+    if not handle:
+        # ERROR_ACCESS_DENIED (5): süreç var ama başka kullanıcıya ait.
+        return ctypes.get_last_error() == 5
+    try:
+        code = wintypes.DWORD()
+        if not k32.GetExitCodeProcess(handle, ctypes.byref(code)):
+            return True
+        return code.value == _WIN_STILL_ACTIVE
+    finally:
+        k32.CloseHandle(handle)
+
+
+def terminate_process(pid: int, *, force: bool, tree: bool) -> None:
+    """
+    Süreci (isteğe bağlı olarak süreç ağacıyla) sonlandırır.
+    POSIX: SIGTERM/SIGKILL, tree=True ise süreç grubuna. Windows: taskkill
+    (/T ağaç, /F zorla). Windows'ta pencereli olmayan konsol süreçleri
+    yalnız zorla kapatılabildiği için her durumda /F kullanılır.
+    """
+    if IS_WINDOWS:
+        args = ["taskkill", "/PID", str(pid), "/F"]
+        if tree:
+            args.append("/T")
+        try:
+            subprocess.run(
+                args,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                check=False,
+            )
+        except OSError:
+            pass
+        return
+    sig = signal.SIGKILL if force else signal.SIGTERM
+    if tree:
+        try:
+            os.killpg(os.getpgid(pid), sig)
+            return
+        except Exception:
+            pass
+    try:
+        os.kill(pid, sig)
+    except Exception:
+        pass
+
+
+def agy_command_prefix(agy_bin: str) -> list[str]:
+    """
+    agy'yi çalıştıracak komut önekini döner. Windows'ta CreateProcess PATHEXT
+    çözümlemesi yapmadığı için yol shutil.which ile çözülür; `.py` betikleri
+    (ör. testlerdeki sahte agy) shebang çalışmadığı için Python ile başlatılır.
+    """
+    if not IS_WINDOWS:
+        return [agy_bin]
+    resolved = shutil.which(agy_bin) or agy_bin
+    if resolved.lower().endswith(".py"):
+        return [sys.executable, resolved]
+    return [resolved]
+
+
+def agy_binary_exists(agy_bin: str) -> bool:
+    """agy ikilisinin bulunup bulunamadığını döner."""
+    if not agy_bin:
+        return False
+    if shutil.which(agy_bin) is not None:
+        return True
+    return (
+        IS_WINDOWS
+        and agy_bin.lower().endswith(".py")
+        and os.path.isfile(agy_bin)
+    )
+
+
+_WIN_IO_RETRIES = 40
+_WIN_IO_RETRY_DELAY = 0.05
+
+
+def replace_with_retry(src: str, dst: str) -> None:
+    """
+    os.replace; Windows'ta hedef dosya başka bir süreçte açıkken (ör. eşzamanlı
+    load_meta) PermissionError verir, bu yüzden kısa aralıklarla yeniden dener.
+    """
+    if not IS_WINDOWS:
+        os.replace(src, dst)
+        return
+    for attempt in range(_WIN_IO_RETRIES):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if attempt == _WIN_IO_RETRIES - 1:
+                raise
+            time.sleep(_WIN_IO_RETRY_DELAY)
+
+
+def _configure_stdio_utf8() -> None:
+    """Windows'ta stdout/stderr'i UTF-8 yapar (cp1254/cp1252'de Türkçe karakter çökmesin)."""
+    if not IS_WINDOWS:
+        return
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
+        except Exception:
+            pass
+
 # Kalite sırası elle belirlenir, isimden tahmin edilmez.
 PREFERRED_FAMILIES: list[str] = ["neon", "carbon", "hydrogen", "argon", "flash"]
 
@@ -389,8 +545,18 @@ def get_settings_path() -> str:
 
 
 def get_agy_binary() -> str:
-    """agy çalıştırılabilir ikilisinin yolunu döner ($AJAN_AGY veya agy)."""
-    return os.environ.get("AJAN_AGY", "agy")
+    """
+    agy çalıştırılabilir ikilisinin yolunu döner ($AJAN_AGY veya agy).
+    Windows'ta agy PATH'te değilse kurulumun varsayılan yerine
+    (~/.gemini/bin/agy.exe) bakılır.
+    """
+    if "AJAN_AGY" in os.environ:
+        return os.environ["AJAN_AGY"]
+    if IS_WINDOWS and shutil.which("agy") is None:
+        default_exe = os.path.expanduser(os.path.join("~", ".gemini", "bin", "agy.exe"))
+        if os.path.isfile(default_exe):
+            return default_exe
+    return "agy"
 
 
 def _atomic_write_json(target_dir: str, filename: str, data: Any) -> None:
@@ -405,7 +571,7 @@ def _atomic_write_json(target_dir: str, filename: str, data: Any) -> None:
             json.dump(data, f, indent=2, ensure_ascii=False)
             f.flush()
             os.fsync(f.fileno())
-        os.replace(tmp_path, target_path)
+        replace_with_retry(tmp_path, target_path)
     except Exception:
         try:
             if os.path.exists(tmp_path):
@@ -444,7 +610,7 @@ def fetch_models_from_agy(timeout: float = 20) -> list[dict[str, str]] | None:
     """`agy models` komutunu çalıştırıp model listesini döner; herhangi bir hatada None."""
     try:
         proc = subprocess.run(
-            [get_agy_binary(), "models"],
+            [*agy_command_prefix(get_agy_binary()), "models"],
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -881,7 +1047,7 @@ def add_permissions(missing_rules: list[str], settings_path: str) -> str:
             f.write("\n")
             f.flush()
             os.fsync(f.fileno())
-        os.replace(tmp_path, settings_path)
+        replace_with_retry(tmp_path, settings_path)
     except OSError as e:
         if tmp_path:
             try:
@@ -940,6 +1106,9 @@ def build_session_settings(
     return {"permissions": {"allow": merged}}
 
 
+WIN_ABS_PATH_RE = re.compile(r"^[A-Za-z]:[\\/]")
+
+
 def extract_file_path(params: dict[str, Any]) -> str | None:
     """
     Araç parametrelerinden dosya yolunu çıkarır.
@@ -955,7 +1124,9 @@ def extract_file_path(params: dict[str, Any]) -> str | None:
             if isinstance(v, str) and v.strip():
                 return v.strip()
     for v in params.values():
-        if isinstance(v, str) and v.strip().startswith("/"):
+        if isinstance(v, str) and (
+            v.strip().startswith("/") or WIN_ABS_PATH_RE.match(v.strip())
+        ):
             return v.strip()
     return None
 
@@ -995,6 +1166,9 @@ def is_pid_alive(pid: int | None) -> bool:
     """Verilen PID'nin canlı olup olmadığını kontrol eder."""
     if not pid or pid <= 0:
         return False
+    if IS_WINDOWS:
+        # os.kill(pid, 0) Windows'ta TerminateProcess çağırır; asla kullanma.
+        return _win_pid_alive(pid)
     try:
         wpid, _ = os.waitpid(pid, os.WNOHANG)
         if wpid == pid:
@@ -1140,12 +1314,22 @@ def load_meta(task_dir: str) -> dict[str, Any] | None:
     meta_path = os.path.join(task_dir, "meta.json")
     if not os.path.isfile(meta_path):
         return None
-    try:
-        with open(meta_path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-            return data if isinstance(data, dict) else None
-    except Exception:
-        return None
+    # Windows'ta os.replace sırasında dosya kısa süre açılamayabilir
+    # (PermissionError); bunu "kayıp" sayma, kısa aralıklarla yeniden dene.
+    attempts = _WIN_IO_RETRIES if IS_WINDOWS else 1
+    for attempt in range(attempts):
+        last = attempt == attempts - 1
+        try:
+            with open(meta_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                return data if isinstance(data, dict) else None
+        except PermissionError:
+            if last:
+                return None
+            time.sleep(_WIN_IO_RETRY_DELAY)
+        except Exception:
+            return None
+    return None
 
 
 def build_gemini_md(
@@ -1461,7 +1645,13 @@ def run_bekci(etiket: str) -> None:
             followup or "Complete the follow-up task described in your GEMINI.md."
         )
 
-    cmd = [agy_bin, "-p", pointer_prompt, "--output-format", "stream-json"]
+    cmd = [
+        *agy_command_prefix(agy_bin),
+        "-p",
+        pointer_prompt,
+        "--output-format",
+        "stream-json",
+    ]
 
     model_id = resolve_model(meta.get("model"))
     cmd.extend(["--model", model_id])
@@ -1493,14 +1683,16 @@ def run_bekci(etiket: str) -> None:
 
     agy_proc: subprocess.Popen[str] | None = None
     try:
-        agy_proc = subprocess.Popen(
+        agy_proc = popen_detached(
             cmd,
             cwd=calisma_dir,
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             bufsize=1,
-            start_new_session=True,
         )
     except Exception as e:
         with open(hata_path, "a", encoding="utf-8") as hf:
@@ -1746,7 +1938,7 @@ def run_bekci(etiket: str) -> None:
 def _require_agy_binary() -> bool:
     """agy ikilisinin erişilebilir ve çalıştırılabilir olduğunu doğrular."""
     agy_bin = get_agy_binary()
-    if not agy_bin or shutil.which(agy_bin) is None:
+    if not agy_binary_exists(agy_bin):
         print(tr("err_agy_not_found", agy=agy_bin), file=sys.stderr)
         return False
     return True
@@ -1933,9 +2125,8 @@ def cmd_baslat(args: argparse.Namespace) -> None:
 
     # 6. Bekçi sürecini başlat
     script_path = os.path.abspath(__file__)
-    bekci = subprocess.Popen(
+    bekci = popen_detached(
         [sys.executable, script_path, "_bekci", etiket],
-        start_new_session=True,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -2028,9 +2219,8 @@ def calistir_devam(
             f.write(f"\n\n---\n## Takip Turu {meta['tur']}\n{mesaj}\n")
 
     script_path = os.path.abspath(__file__)
-    bekci = subprocess.Popen(
+    bekci = popen_detached(
         [sys.executable, script_path, "_bekci", etiket],
-        start_new_session=True,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -2593,20 +2783,10 @@ def cmd_iptal(args: argparse.Namespace) -> None:
 
     # SIGTERM gönder (önce agy süreç grubu, sonra bekçi)
     if pid and is_pid_alive(pid):
-        try:
-            pgid = os.getpgid(pid)
-            os.killpg(pgid, signal.SIGTERM)
-        except Exception:
-            try:
-                os.kill(pid, signal.SIGTERM)
-            except Exception:
-                pass
+        terminate_process(pid, force=False, tree=True)
 
     if bekci_pid and is_pid_alive(bekci_pid):
-        try:
-            os.kill(bekci_pid, signal.SIGTERM)
-        except Exception:
-            pass
+        terminate_process(bekci_pid, force=False, tree=False)
 
     # 5 saniye boyunca sonlanmayı bekle
     start_t = time.time()
@@ -2619,19 +2799,9 @@ def cmd_iptal(args: argparse.Namespace) -> None:
     else:
         # Hala canlıysa SIGKILL
         if pid and is_pid_alive(pid):
-            try:
-                pgid = os.getpgid(pid)
-                os.killpg(pgid, signal.SIGKILL)
-            except Exception:
-                try:
-                    os.kill(pid, signal.SIGKILL)
-                except Exception:
-                    pass
+            terminate_process(pid, force=True, tree=True)
         if bekci_pid and is_pid_alive(bekci_pid):
-            try:
-                os.kill(bekci_pid, signal.SIGKILL)
-            except Exception:
-                pass
+            terminate_process(bekci_pid, force=True, tree=False)
 
     # Bekçi, ölmeden önce kendi sözlüğüyle "calisiyor" yazmış olabilir; iptali kalıcı yap.
     final_meta = load_meta(task_dir) or meta
@@ -2846,6 +3016,7 @@ def cmd_modeller(args: argparse.Namespace) -> None:
 # Ana Giriş Noktası
 # ---------------------------------------------------------------------------
 def main() -> None:
+    _configure_stdio_utf8()
     parser = argparse.ArgumentParser(
         description=tr("help_desc"), prog="baton"
     )

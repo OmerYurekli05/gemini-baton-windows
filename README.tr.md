@@ -1,5 +1,7 @@
 # gemini-baton-for-claude-code
 
+> **Windows fork'u.** Bu depo, [HSGunes/gemini-baton-for-claude-code](https://github.com/HSGunes/gemini-baton-for-claude-code) projesinin yerel Windows 10/11'de (WSL olmadan) da çalışan bir fork'udur. Bkz. [Windows](#windows). Linux/macOS davranışı değişmedi.
+
 [![Tests](https://github.com/HSGunes/gemini-baton-for-claude-code/actions/workflows/tests.yml/badge.svg)](https://github.com/HSGunes/gemini-baton-for-claude-code/actions/workflows/tests.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
@@ -50,7 +52,7 @@ Bu deponun geliştirme oturumlarından tekil ölçümler:
 - Claude Code (eklenti için)
 - `PATH` üzerinde, oturumu açık `agy` (Google Antigravity CLI)
 - Python 3.10+
-- Linux ya da macOS (CI test paketini ikisinde de Python 3.10–3.13 ile çalıştırıyor). Windows desteklenmiyor.
+- Linux ya da macOS (CI test paketini ikisinde de Python 3.10–3.13 ile çalıştırıyor) ya da bu fork ile yerel Windows 10/11 (bkz. [Windows](#windows)).
 
 ## Hızlı başlangıç
 
@@ -77,6 +79,34 @@ Bu kural yoksa alt ajan `İZİN GEREKLİ` ile durur ve eklenmesi gereken kuralı
 ```
 
 Claude işi `gemini-baton:ajan-yonetici` alt ajanına verir. Alt ajan görev dosyasını yazar, Gemini'yi başlatır, bekler, testi kendisi çalıştırır ve `BAŞARILI`, `BAŞARISIZ` ya da `İZİN GEREKLİ` sonucunu değişen dosyalar ve test çıktısıyla birlikte döndürür.
+
+## Windows
+
+Bu fork yerel Windows 10/11'i destekler (Python 3.12 ve agy 1.1.x ile denendi).
+
+```powershell
+claude plugin marketplace add OmerYurekli05/gemini-baton-windows
+claude plugin install gemini-baton@gemini-baton
+python -m pip install git+https://github.com/OmerYurekli05/gemini-baton-windows   # baton.exe'yi PATH'e koyar (Python\Scripts)
+baton modeller                      # Gemini modellerini listelemeli
+```
+
+- `agy`'nin `PATH`'te olması gerekmez: bulunamazsa baton agy kurulumunun varsayılan yerini (`%USERPROFILE%\.gemini\bin\agy.exe`) kullanır. `AJAN_AGY` yine önceliklidir.
+- Yazma izni her proje için verilir: `baton izin kontrol --yaz "C:\proje\yolu" --izin-ekle`.
+- `dogrula --test` komutları `cmd.exe` altında çalışır; çift tırnak kullanın (`python -c "..."`).
+- Testleri UTF-8 kipinde çalıştırın: `python -X utf8 -m pytest`.
+
+Fork'un değiştirdikleri (hepsi `os.name == "nt"` koşuluna bağlı):
+
+| Windows'taki sorun | Çözüm |
+|---|---|
+| `os.kill(pid, 0)` `TerminateProcess` çağırır; durum kontrolü çalışan görevi öldürüyordu. `os.WNOHANG` ve `/proc` yok | `OpenProcess` + `GetExitCodeProcess` (ctypes) ile canlılık kontrolü |
+| `os.killpg` / `getpgid` / `SIGKILL` yok; `iptal` hiçbir şey yapmıyordu | agy süreç ağacına `taskkill /T /F` |
+| `start_new_session` etkisiz | `CREATE_NEW_PROCESS_GROUP \| CREATE_NO_WINDOW`, izin varsa `CREATE_BREAKAWAY_FROM_JOB`; bekçi `baslat` döndükten sonra da yaşar |
+| `CreateProcess` `.cmd` dosyalarını `PATHEXT` ile çözmez; `.py` shebang çalışmaz | `shutil.which` ile çözümleme; `.py` mevcut Python ile çalışır |
+| Konsol kod sayfası (cp1252/cp1254) Türkçe metinde çöküyordu; agy çıktısı yanlış kodlamayla okunuyordu | UTF-8 `stdout`/`stderr`; agy boruları UTF-8 okunur |
+| Başka süreç `meta.json`'u okurken `os.replace` `PermissionError` veriyor, görevler rastgele `kayip` görünüyordu | Yazma ve okumada kısa yeniden deneme |
+| agy araç olaylarında `C:\...` mutlak yolları tanınmıyordu | Sürücü harfli yollar kabul edilir |
 
 ## Kullanım
 
