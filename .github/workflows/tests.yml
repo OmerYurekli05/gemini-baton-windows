@@ -70,7 +70,7 @@ jobs:
         run: |
           python - <<'EOF'
           import json, tomllib
-          plugin = json.load(open("plugins/gemini-baton/.claude-plugin/plugin.json"))
+          plugin = json.load(open("plugins/baton-relay/.claude-plugin/plugin.json"))
           json.load(open(".claude-plugin/marketplace.json"))
           project = tomllib.load(open("pyproject.toml", "rb"))["project"]
           assert plugin["version"] == project["version"], (plugin["version"], project["version"])
@@ -86,5 +86,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - run: npx -y @anthropic-ai/claude-code plugin validate --strict .
-      - run: npx -y @anthropic-ai/claude-code plugin validate --strict plugins/gemini-baton
+      # Omit --strict because Anthropic directory URL keys (documentationUrl, supportUrl,
+      # privacyPolicyUrl, termsOfServiceUrl) emit load-time-ignored warnings in Claude Code CLI.
+      - run: npx -y @anthropic-ai/claude-code plugin validate .
+      - run: npx -y @anthropic-ai/claude-code plugin validate plugins/baton-relay
